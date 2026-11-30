@@ -2,9 +2,6 @@ name: Build Android GKI 6.6 KVM
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - main
 
 jobs:
   build:
@@ -14,31 +11,48 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install dependencies
+      - name: Install Dependencies
         run: |
           sudo apt update
+
           sudo apt install -y \
-            git curl wget python3 \
-            bc bison flex cpio rsync \
-            libssl-dev libelf-dev dwarves \
-            build-essential zip unzip
+            git \
+            bc \
+            bison \
+            flex \
+            curl \
+            wget \
+            zip \
+            unzip \
+            cpio \
+            rsync \
+            dwarves \
+            lz4 \
+            zstd \
+            libssl-dev \
+            libelf-dev \
+            clang \
+            lld \
+            llvm
+
+      - name: Verify LLVM
+        run: |
+          which clang
+          which ld.lld
+
+          clang --version
+          ld.lld --version
 
       - name: Clone Android Common Kernel
         run: |
           git clone --depth=1 \
             -b android15-6.6 \
-            https://android.googlesource.com/kernel/common kernel
+            https://android.googlesource.com/kernel/common \
+            kernel
 
-      - name: Download LLVM Prebuilt
+      - name: Create KVM Fragment
         run: |
-          mkdir clang
-          cd clang
-          wget https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main/clang-r522817.tar.gz
-          tar xf clang-r522817.tar.gz
-
-      - name: Add KVM Fragment
-        run: |
-          cat > kernel/kvm_vhe.fragment << 'EOF'
+          cat > kernel/kvm.fragment << 'EOF'
           CONFIG_VIRTUALIZATION=y
           CONFIG_KVM=y
           CONFIG_KVM_MMIO=y
@@ -48,44 +62,53 @@ jobs:
           CONFIG_KVM_ARM_VGIC=y
           CONFIG_HAVE_KVM_IRQCHIP=y
           CONFIG_BLK_DEV_NBD=m
+
           CONFIG_VHOST=y
           CONFIG_VHOST_NET=m
           CONFIG_VHOST_VSOCK=m
           CONFIG_VSOCKETS=y
+
           CONFIG_VIRTIO=y
           CONFIG_VIRTIO_BLK=y
           CONFIG_VIRTIO_NET=y
           CONFIG_VIRTIO_CONSOLE=y
           CONFIG_VIRTIO_MMIO=y
+
           CONFIG_TUN=y
+          CONFIG_BRIDGE=y
+          CONFIG_MACVLAN=y
           EOF
 
-      - name: Apply Fragment
+      - name: Configure Kernel
         run: |
           cd kernel
-          make LLVM=1 ARCH=arm64 gki_defconfig
+
+          export ARCH=arm64
+          export LLVM=1
+          export CC=clang
+          export LD=ld.lld
+
+          make gki_defconfig
+
           ./scripts/kconfig/merge_config.sh \
-            .config kvm_vhe.fragment
-          make LLVM=1 ARCH=arm64 olddefconfig
+            .config \
+            kvm.fragment
+
+          make olddefconfig
 
       - name: Build Kernel
         run: |
-          export PATH=$GITHUB_WORKSPACE/clang/bin:$PATH
           cd kernel
 
-          make -j$(nproc) \
-            LLVM=1 \
-            ARCH=arm64 \
-            Image.gz
+          export ARCH=arm64
+          export LLVM=1
+          export CC=clang
+          export LD=ld.lld
 
-      - name: Package
-        run: |
-          mkdir output
-          cp kernel/arch/arm64/boot/Image.gz output/
+          make -j$(nproc) Image.gz
 
-      - name: Upload Artifact
+      - name: Upload Kernel
         uses: actions/upload-artifact@v4
         with:
-          name: gki-kernel-kvm-vhe
-          path: output/*
-          
+          name: GKI-KVM-Kernel
+          path: kernel/arch/arm64/boot/Image.gz
