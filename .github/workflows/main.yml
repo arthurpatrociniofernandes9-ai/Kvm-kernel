@@ -1,0 +1,91 @@
+name: Build Android GKI 6.6 KVM
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt update
+          sudo apt install -y \
+            git curl wget python3 \
+            bc bison flex cpio rsync \
+            libssl-dev libelf-dev dwarves \
+            build-essential zip unzip
+
+      - name: Clone Android Common Kernel
+        run: |
+          git clone --depth=1 \
+            -b android15-6.6 \
+            https://android.googlesource.com/kernel/common kernel
+
+      - name: Download LLVM Prebuilt
+        run: |
+          mkdir clang
+          cd clang
+          wget https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main/clang-r522817.tar.gz
+          tar xf clang-r522817.tar.gz
+
+      - name: Add KVM Fragment
+        run: |
+          cat > kernel/kvm_vhe.fragment << 'EOF'
+          CONFIG_VIRTUALIZATION=y
+          CONFIG_KVM=y
+          CONFIG_KVM_MMIO=y
+          CONFIG_KVM_ARM_HOST=y
+          CONFIG_KVM_ARM_MAX_VCPUS=4
+          CONFIG_KVM_ARM_TIMER=y
+          CONFIG_KVM_ARM_VGIC=y
+          CONFIG_HAVE_KVM_IRQCHIP=y
+          CONFIG_BLK_DEV_NBD=m
+          CONFIG_VHOST=y
+          CONFIG_VHOST_NET=m
+          CONFIG_VHOST_VSOCK=m
+          CONFIG_VSOCKETS=y
+          CONFIG_VIRTIO=y
+          CONFIG_VIRTIO_BLK=y
+          CONFIG_VIRTIO_NET=y
+          CONFIG_VIRTIO_CONSOLE=y
+          CONFIG_VIRTIO_MMIO=y
+          CONFIG_TUN=y
+          EOF
+
+      - name: Apply Fragment
+        run: |
+          cd kernel
+          make LLVM=1 ARCH=arm64 gki_defconfig
+          ./scripts/kconfig/merge_config.sh \
+            .config kvm_vhe.fragment
+          make LLVM=1 ARCH=arm64 olddefconfig
+
+      - name: Build Kernel
+        run: |
+          export PATH=$GITHUB_WORKSPACE/clang/bin:$PATH
+          cd kernel
+
+          make -j$(nproc) \
+            LLVM=1 \
+            ARCH=arm64 \
+            Image.gz
+
+      - name: Package
+        run: |
+          mkdir output
+          cp kernel/arch/arm64/boot/Image.gz output/
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: gki-kernel-kvm-vhe
+          path: output/*
+          
