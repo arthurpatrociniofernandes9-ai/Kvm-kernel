@@ -1,0 +1,101 @@
+name: Build Android15 GKI 6.6 KVM
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt update
+          sudo apt install -y \
+            bc bison flex clang lld llvm \
+            libssl-dev libelf-dev pahole \
+            python3 python3-pip \
+            ccache git rsync wget curl
+
+      - name: Setup ccache
+        run: |
+          echo "CCACHE_DIR=${HOME}/.ccache" >> $GITHUB_ENV
+          ccache -M 20G
+
+      - name: Clone Kernel
+        run: |
+          git clone \
+            https://android.googlesource.com/kernel/common \
+            --depth=1 \
+            -b android15-6.6 \
+            kernel
+
+      - name: Configure GKI
+        working-directory: kernel
+        run: |
+          make ARCH=arm64 gki_defconfig
+
+          scripts/config --enable VIRTUALIZATION
+
+          scripts/config --enable KVM
+          scripts/config --enable KVM_ARM_HOST
+          scripts/config --enable KVM_ARM64
+
+          scripts/config --enable ARM64_VHE
+
+          scripts/config --enable VHOST
+          scripts/config --enable VHOST_NET
+          scripts/config --enable VHOST_VSOCK
+
+          scripts/config --enable VIRTIO
+          scripts/config --enable VIRTIO_MMIO
+          scripts/config --enable VIRTIO_NET
+          scripts/config --enable VIRTIO_BLK
+          scripts/config --enable VIRTIO_CONSOLE
+          scripts/config --enable VIRTIO_BALLOON
+          scripts/config --enable VIRTIO_VSOCKETS
+
+          scripts/config --enable ARM_GIC_V3
+          scripts/config --enable ARM_GIC_V3_ITS
+
+          scripts/config --enable ARM_SMMU
+          scripts/config --enable ARM_SMMU_V3
+
+          scripts/config --enable TRANSPARENT_HUGEPAGE
+          scripts/config --enable HUGETLBFS
+          scripts/config --enable KSM
+
+          scripts/config --enable CGROUPS
+          scripts/config --enable NAMESPACES
+          scripts/config --enable SECCOMP
+
+          make ARCH=arm64 olddefconfig
+
+      - name: Build Kernel
+        working-directory: kernel
+        run: |
+          make -j$(nproc) \
+            ARCH=arm64 \
+            LLVM=1
+
+      - name: Upload Image
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-image
+          path: |
+            kernel/arch/arm64/boot/Image
+            kernel/.config
+
+      - name: Upload DTB
+        uses: actions/upload-artifact@v4
+        with:
+          name: dtbs
+          path: |
+            kernel/arch/arm64/boot/dts/
+            
