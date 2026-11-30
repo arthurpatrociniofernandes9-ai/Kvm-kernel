@@ -1,15 +1,17 @@
-name: TB311FU Kernel 6.6 KVM
+name: Android15 GKI 6.6 KVM
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - main
 
 jobs:
   build:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
 
     env:
       ARCH: arm64
-      SUBARCH: arm64
       LLVM: 1
       LLVM_IAS: 1
 
@@ -17,143 +19,117 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install Dependencies
+      - name: Install dependencies
         run: |
-          sudo apt update
-
-          sudo apt install -y \
+          sudo apt-get update
+          sudo apt-get install -y \
             bc \
             bison \
             flex \
-            build-essential \
-            cpio \
-            rsync \
-            zip \
-            unzip \
+            git \
             curl \
             wget \
-            git \
-            jq \
+            rsync \
+            unzip \
+            zip \
             dwarves \
-            pahole \
-            lz4 \
-            zstd \
-            libssl-dev \
             libelf-dev \
-            python3 \
-            gcc-aarch64-linux-gnu \
-            gcc-arm-linux-gnueabi \
-            binutils-aarch64-linux-gnu \
-            binutils-arm-linux-gnueabi
+            libssl-dev \
+            build-essential \
+            python3
 
-      - name: Download AOSP Clang r522817
+      - name: Clone Android15 Kernel
         run: |
-          mkdir -p toolchains
+          git clone \
+            --depth=1 \
+            -b android15-6.6 \
+            https://android.googlesource.com/kernel/common \
+            kernel
 
-          cd toolchains
-
+      - name: Clone AOSP Clang
+        run: |
           git clone \
             --depth=1 \
             https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86 \
             clang
 
-      - name: Locate Clang r522817
+      - name: Setup Clang
         run: |
-          CLANG_PATH=$(find toolchains/clang \
-            -type d \
-            -name "clang-r522817*" | head -n1)
+          CLANG_DIR=$(find clang -maxdepth 1 -type d -name "clang-r*" | sort | tail -1)
 
-          echo "CLANG_PATH=$CLANG_PATH" >> $GITHUB_ENV
+          echo "$PWD/$CLANG_DIR/bin" >> $GITHUB_PATH
 
-          echo "$GITHUB_WORKSPACE/$CLANG_PATH/bin" >> $GITHUB_PATH
-
-      - name: Verify Toolchain
-        run: |
-          which clang || true
-          which ld.lld || true
-
-          clang --version || true
-          ld.lld --version || true
-
-      - name: Export Build Environment
-        run: |
           echo "CC=clang" >> $GITHUB_ENV
           echo "LD=ld.lld" >> $GITHUB_ENV
+          echo "AR=llvm-ar" >> $GITHUB_ENV
+          echo "NM=llvm-nm" >> $GITHUB_ENV
+          echo "OBJCOPY=llvm-objcopy" >> $GITHUB_ENV
+          echo "OBJDUMP=llvm-objdump" >> $GITHUB_ENV
+          echo "STRIP=llvm-strip" >> $GITHUB_ENV
 
-          echo "CROSS_COMPILE=aarch64-linux-gnu-" >> $GITHUB_ENV
-          echo "CROSS_COMPILE_ARM32=arm-linux-gnueabi-" >> $GITHUB_ENV
-
-      - name: Configure TB311FU
+      - name: Configure GKI
+        working-directory: kernel
         run: |
-          make O=out gki_defconfig
+          make ARCH=arm64 gki_defconfig
 
-      - name: Enable KVM Features
-        run: |
-          cat > kvm.fragment << 'EOF'
-          CONFIG_VIRTUALIZATION=y
-          CONFIG_KVM=y
-          CONFIG_KVM_MMIO=y
-          CONFIG_KVM_ARM_HOST=y
-          CONFIG_KVM_ARM_TIMER=y
-          CONFIG_KVM_ARM_VGIC=y
-          CONFIG_HAVE_KVM_IRQCHIP=y
+          scripts/config --enable VIRTUALIZATION
 
-          CONFIG_BLK_DEV_NBD=m
+          scripts/config --enable KVM
+          scripts/config --enable KVM_ARM_HOST
+          scripts/config --enable KVM_ARM64
 
-          CONFIG_VSOCKETS=y
+          scripts/config --enable ARM64_VHE
 
-          CONFIG_VHOST=y
-          CONFIG_VHOST_NET=m
-          CONFIG_VHOST_VSOCK=m
+          scripts/config --enable VHOST
+          scripts/config --enable VHOST_NET
+          scripts/config --enable VHOST_VSOCK
 
-          CONFIG_VIRTIO=y
-          CONFIG_VIRTIO_BLK=y
-          CONFIG_VIRTIO_NET=y
-          CONFIG_VIRTIO_CONSOLE=y
-          CONFIG_VIRTIO_MMIO=y
+          scripts/config --enable VIRTIO
+          scripts/config --enable VIRTIO_MMIO
+          scripts/config --enable VIRTIO_BLK
+          scripts/config --enable VIRTIO_NET
+          scripts/config --enable VIRTIO_CONSOLE
+          scripts/config --enable VIRTIO_BALLOON
+          scripts/config --enable VIRTIO_VSOCKETS
 
-          CONFIG_TUN=y
-          EOF
+          scripts/config --enable TUN
+          scripts/config --enable TAP
 
-          ./scripts/kconfig/merge_config.sh \
-            -O out \
-            out/.config \
-            kvm.fragment
+          scripts/config --enable ARM_GIC_V3
+          scripts/config --enable ARM_GIC_V3_ITS
 
-          make O=out olddefconfig
+          scripts/config --enable ARM_SMMU
+          scripts/config --enable ARM_SMMU_V3
 
-      - name: Verify Config
-        run: |
-          grep CONFIG_KVM out/.config || true
-          grep CONFIG_VIRTUALIZATION out/.config || true
-          grep CONFIG_VHOST out/.config || true
+          scripts/config --enable HUGETLBFS
+          scripts/config --enable TRANSPARENT_HUGEPAGE
+          scripts/config --enable KSM
+
+          scripts/config --enable CGROUPS
+          scripts/config --enable NAMESPACES
+          scripts/config --enable SECCOMP
+
+          make ARCH=arm64 olddefconfig
 
       - name: Build Kernel
+        working-directory: kernel
         run: |
-          make \
-            O=out \
+          make -j$(nproc) \
             ARCH=arm64 \
-            CC=clang \
-            LD=ld.lld \
             LLVM=1 \
             LLVM_IAS=1 \
-            CROSS_COMPILE=aarch64-linux-gnu- \
-            CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
-            -j$(nproc)
+            CC=clang \
+            LD=ld.lld
 
-      - name: Collect Artifacts
+      - name: Package Output
         run: |
-          mkdir -p release
+          mkdir release
 
-          find out -name "Image" -exec cp {} release/ \; || true
-          find out -name "Image.gz" -exec cp {} release/ \; || true
-          find out -name "*.dtb" -exec cp {} release/ \; || true
-          find out -name "*.dtbo" -exec cp {} release/ \; || true
-          find out -name "*.ko" -exec cp {} release/ \; || true
+          cp kernel/arch/arm64/boot/Image release/
+          cp kernel/.config release/
 
-      - name: Upload Artifacts
+      - name: Upload Kernel
         uses: actions/upload-artifact@v4
         with:
-          name: TB311FU-Kernel-6.6-KVM
-          path: release/**
-          
+          name: android15-gki66-kvm
+          path: release/*
